@@ -138,13 +138,13 @@ const plan = (rows, extra = '') => `# Plan
 |---|------|-------|-------|-----------|--------------|------------|
 ${rows}
 ## Test strategy
-Integration tests per requirement.
+Integration tests per requirement, run in CI.
 ## Data changes
 ${extra || 'None.'}
 ## Feature flag
 street-search, default off.
 ## Rollback
-Turn the flag off.
+Turn the flag off.${extra ? ' The new column stays in the database, unused, until a later migration drops it.' : ''}
 ## Cost
 No new paid resources.
 `;
@@ -165,6 +165,16 @@ test('plan: every slice is sized and classed, and every requirement is covered',
   const flagged = task({ 'spec.md': goodSpec, 'plan.md': risky }).scan('plan');
   assert.equal(flagged.code, 0, flagged.out);
   assert.match(flagged.out, /Plan approval at tier 2: needed, because slice 1 is estimated at 450 lines and it changes data or schema/);
+
+  // A plan that reads well can still be uncalibrated, silent on where its tests run, and wrong about rollback.
+  const three = '| 1 | Query | behaviour | lib/search.ts | 300 | R1 | none |\n| 2 | Empty state | behaviour | app/search.tsx | 300 | R2 | 1 |';
+  const thin = task({ 'spec.md': goodSpec, 'plan.md': plan(three, 'Adds a street_index column.').replace(', run in CI', '').replace(/ The new column stays[^\n]*/, '') }).scan('plan');
+  assert.equal(thin.code, 1);
+  assert.match(thin.out, /slices total 600 lines, so add "## Calibration"/);
+  assert.match(thin.out, /"## Test strategy" does not say where each level runs/);
+  assert.match(thin.out, /"## Rollback" does not say what stays in the database after a code revert/);
+  const measured = plan(three) + '## Calibration\nSaved filters: 410 lines of code and 520 of tests, ratio 1.3, from git diff --stat a1b2c3d..d4e5f6a.\n';
+  assert.equal(task({ 'spec.md': goodSpec, 'plan.md': measured }).scan('plan').code, 0);
 });
 
 test('entrypoints: every entry point needs an answer in every column', () => {
@@ -209,6 +219,14 @@ Tenants repeat the same search every visit.
 - Email alerts.
 ## Design
 One table, saved_search, keyed by tenant. The search page reads it on load.
+## Actors and roles
+| Actor | Role or identity | Evidence |
+|---|---|---|
+| Tenant | existing role "tenant" | lib/auth/roles.ts:12 |
+## Runtime and operations
+None.
+## Assumptions about real data
+- Every tenant account has a tenant id: verified, the count of rows without one is 0.
 ## Alternatives
 ### Do nothing
 Tenants keep retyping the search.
@@ -234,10 +252,14 @@ test('design: needs real alternatives with reasons and no question left open bef
     .replace('### Do nothing\nTenants keep retyping the search.\nRejected because: it is the most common complaint in support tickets.\n', '')
     .replace('Rejected because: a tenant loses them on a second device, which fails R2.\n', '')
     .replace('## Drawbacks\nOne more table to migrate and back up.\n', '')
+    .replace('## Runtime and operations\nNone.\n', '')
+    .replace(': verified, the count of rows without one is 0.', '.')
     .replace('- None.', '- Which table holds the tenant id?');
   const found = task({ 'design.md': bad }).scan('design');
   assert.equal(found.code, 1);
   assert.match(found.out, /missing section "## Drawbacks"/);
+  assert.match(found.out, /missing section "## Runtime and operations"/);
+  assert.match(found.out, /assumption "Every tenant account has a tenant id\." is neither verified nor given an owner/);
   assert.match(found.out, /at least two alternatives, each under its own "### " heading, found 1/);
   assert.match(found.out, /alternative "Store searches in the browser" has no "Rejected because" line/);
   assert.match(found.out, /one alternative must be "Do nothing" or "Simplest possible"/);

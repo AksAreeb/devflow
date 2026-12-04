@@ -83,7 +83,8 @@ These need no setup and compare the working tree against the base branch:
 | `deps` | 20 | A production dependency has a high or critical vulnerability. Findings in development-only dependencies are listed but do not block, unless the config sets `"audit": "all"` |
 | `newdeps` | 20 | A new direct dependency is not in `approvedDependencies`, or dependencies changed with no lockfile change |
 | `spec` | 1 | A requirement lacks a single `shall`, an explicit trigger or an example, uses a word that cannot be checked, or a section is missing |
-| `plan` | 7 | A slice has no size, is over 500 lines or mixes kinds of change, or a requirement is not covered by any slice |
+| `design` | 3 | A section is missing (including actors and roles, runtime and operations, and assumptions about real data), an alternative has no rejection reason, a data assumption is neither verified nor owned, or a "Before coding" question is open |
+| `plan` | 7 | A slice has no size, is over 500 lines or mixes kinds of change, a requirement is not covered by any slice, slices totalling over 500 lines have no measured calibration, the test strategy does not say where each level runs, or data changes and the rollback is silent on the database |
 | `entrypoints` | 20 | An entry point in the task's table has a blank or placeholder cell for where auth, ownership or input validation happens |
 | `integrity` | 11 | A test was deleted, skipped or had assertions changed, a snapshot changed, or a lint or type suppression was added |
 
