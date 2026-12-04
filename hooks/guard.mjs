@@ -7,6 +7,7 @@
 // bug here can never lock a session.
 import { execFileSync, spawnSync } from 'node:child_process';
 import fs from 'node:fs';
+import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 
@@ -68,6 +69,42 @@ function real(target) {
   }
 }
 
+// A command that starts by changing directory is about the repo it moves to,
+// not the one the session sits in. Only leading steps count, and only into a
+// folder that exists: a later or failed change of directory leaves the rules of
+// the session's repo in force, which is the cautious reading.
+const LEADING_CD = /^\s*(?:cd|pushd|chdir|Set-Location|sl)\s+(?:"([^"]+)"|'([^']+)'|([^\s;&|"']+))\s*(?:&&|;|\r?\n)\s*/i;
+
+function leadingDirectory(command, cwd) {
+  let dir = cwd;
+  let rest = command;
+  for (let match = LEADING_CD.exec(rest); match; match = LEADING_CD.exec(rest)) {
+    let target = match[1] ?? match[2] ?? match[3];
+    if (/[$%]|`/.test(target)) break;
+    if (target === '~' || target.startsWith('~/')) target = path.join(os.homedir(), target.slice(1));
+    // Git Bash on Windows spells C:\Users as /c/Users.
+    if (process.platform === 'win32') target = target.replace(/^\/([a-zA-Z])(?=\/|$)/, '$1:');
+    const next = path.resolve(dir, target);
+    if (!fs.existsSync(next) || !fs.statSync(next).isDirectory()) break;
+    dir = next;
+    rest = rest.slice(match[0].length);
+  }
+  return dir;
+}
+
+// owner/name of a GitHub repo, from a remote URL or a --repo value.
+const repoSlug = (value) => (value ?? '').trim().replace(/\.git$/, '').split(/[/:]/).filter(Boolean).slice(-2).join('/').toLowerCase();
+
+// True when the pull request is for a repo other than this one: gh names it
+// with --repo and it is not this repo's origin. Its branch rules are not ours.
+function prForAnotherRepo(command, root) {
+  const named = /\bgh\s+pr\s+create\b[^|;&\n]*?(?:--repo|-R)[=\s]+["']?([\w.:/-]+\/[\w.-]+)/.exec(command)?.[1];
+  if (!named || !root) return false;
+  const origin = spawnSync('git', ['remote', 'get-url', 'origin'], { cwd: root, encoding: 'utf8' });
+  if (origin.status !== 0) return false;
+  return repoSlug(named) !== repoSlug(origin.stdout);
+}
+
 function isCommitted(root, relative) {
   return spawnSync('git', ['cat-file', '-e', `HEAD:${relative}`], { cwd: root, stdio: 'ignore' }).status === 0;
 }
@@ -75,7 +112,11 @@ function isCommitted(root, relative) {
 const handlers = {
   PreToolUse(event, root) {
     const input = event.tool_input ?? {};
-    if (typeof input.command === 'string') return shellCommand(input.command, root);
+    if (typeof input.command === 'string') {
+      const cwd = event.cwd ?? process.cwd();
+      const dir = leadingDirectory(input.command, cwd);
+      return shellCommand(input.command, dir === cwd ? root : repoRoot(dir));
+    }
     const file = input.file_path ?? input.notebook_path;
     if (file) return fileEdit(file, root);
   },
@@ -129,7 +170,7 @@ function branchPolicy(command, root) {
   }
 
   const base = /\bgh\s+pr\s+create\b[^|;&\n]*?(?:--base|-B)[=\s]+["']?([\w./-]+)/.exec(command)?.[1];
-  if (base && base !== integration && !(base === release && (current === integration || current.startsWith(hotfix)))) {
+  if (base && !prForAnotherRepo(command, root) && base !== integration && !(base === release && (current === integration || current.startsWith(hotfix)))) {
     decide('deny', `devflow: pull requests in this repo target ${integration}. Only ${integration} and ${hotfix}* branches go to ${release}. Use: --base ${integration}`);
   }
 
@@ -175,7 +216,8 @@ function shellCommand(command, root) {
     }
   }
   if (!PR_CREATE.test(command)) return;
-  if (!activeTask(root)) decide('ask', 'devflow: opening a pull request needs the person\'s go-ahead.');
+  // The ledger belongs to this repo's task, so it says nothing about another repo's pull request.
+  if (!activeTask(root) || prForAnotherRepo(command, root)) decide('ask', 'devflow: opening a pull request needs the person\'s go-ahead.');
   const gate = ledgerStatus(root, '--gate');
   if (!gate.clean) {
     decide('deny', `devflow: the ledger is not clean, so no pull request yet.\n${gate.text}\nFinish those steps, then report what to test and wait for a go-ahead.`);
