@@ -93,7 +93,11 @@ Before asking for approval, look at the code so the spec reflects what exists. F
 - existing code the change should reuse, noting what you searched for
 - the repo's test, lint, typecheck and build commands. Run each once, and write them to `devflow.config.json` under `checks`, using `null` for any the repo does not have.
 
-Write the findings to `.devflow/<task-slug>/evidence/02-explore.md` with file paths, then record the step:
+Write the findings to `.devflow/<task-slug>/evidence/02-explore.md` with file paths.
+
+Every statement there about how the code behaves today ("the reminder job already runs nightly", "nothing else writes to this table") carries its evidence: a path and line, or a command and its output. Mark anything you did not check as `unverified`. A quick survey produces confident sentences, and some of them are false: a job that exists in the code but is never scheduled reads the same as one that runs. The design and the plan must not depend on an unverified statement, so check it before it is used, or carry it forward as an open question.
+
+Then record the step:
 
 ```
 devflow record 2 passed --artefact .devflow/<task-slug>/evidence/02-explore.md

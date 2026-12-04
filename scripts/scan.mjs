@@ -95,6 +95,12 @@ function parseRequirements(text) {
 }
 const VAGUE = /\b(fast|quick|quickly|slow|easy|easily|simple|secure|securely|robust|efficient|user-friendly|intuitive|seamless|appropriate|reasonable|scalable|reliable|properly)\b/i;
 
+// The body of a "## Name" section, or null when the document has none.
+function sectionOf(text, name) {
+  const match = new RegExp(`^##\\s+${name}[^\\n]*\\n([\\s\\S]*?)(?=^##\\s|(?![\\s\\S]))`, 'im').exec(text);
+  return match ? match[1] : null;
+}
+
 function report(title, findings, advice) {
   if (!findings.length) {
     console.log(`${title}: nothing found.`);
@@ -364,15 +370,14 @@ const checks = {
   },
 
   // Step 3. The value of a design doc is in what was weighed and turned down,
-  // so the check looks for the alternatives and for questions left open.
+  // so the check looks for the alternatives and for questions left open. It
+  // also asks for the parts a design that reads well most often leaves out:
+  // who acts, where background work runs, and what is assumed about real data.
   design() {
     const text = taskFile('design.md').text.replace(/\r\n/g, '\n');
     const findings = [];
-    const section = (name) => {
-      const match = new RegExp(`^##\\s+${name}[^\\n]*\\n([\\s\\S]*?)(?=^##\\s|(?![\\s\\S]))`, 'im').exec(text);
-      return match ? match[1] : null;
-    };
-    for (const name of ['Context', 'Goals', 'Non-goals', 'Design', 'Alternatives', 'Drawbacks', 'Open questions']) {
+    const section = (name) => sectionOf(text, name);
+    for (const name of ['Context', 'Goals', 'Non-goals', 'Design', 'Actors and roles', 'Runtime and operations', 'Assumptions about real data', 'Alternatives', 'Drawbacks', 'Open questions']) {
       if (section(name) === null) findings.push(`missing section "## ${name}"`);
       else if (!section(name).trim()) findings.push(`section "## ${name}" is empty`);
     }
@@ -390,6 +395,10 @@ const checks = {
     if (!before) findings.push('"## Open questions" needs a "### Before coding" part and a "### During" part');
     else if (before[1].split('\n').some((line) => /^\s*[-*]\s+(?!none\b)\S/i.test(line))) {
       findings.push('a "Before coding" question is still open. Answer it with the person, or move it to "During" if the build can start without it.');
+    }
+    for (const line of (section('Assumptions about real data') ?? '').split('\n')) {
+      const item = /^\s*[-*]\s+(.+)$/.exec(line)?.[1];
+      if (item && !/^none\b|\bverified\b|\bowner\b/i.test(item)) findings.push(`assumption "${item.slice(0, 60)}" is neither verified nor given an owner`);
     }
     const pages = text.split(/\s+/).length / 500;
     if (pages > 3) findings.push(`about ${Math.ceil(pages)} pages long. Keep it to three, or the task is several designs.`);
@@ -413,12 +422,14 @@ const checks = {
     const cell = (cells, pattern) => cells[header.findIndex((c) => pattern.test(c))] ?? '';
     const covered = new Set();
     const reasons = [];
+    let total = 0;
     for (const cells of slices) {
       const id = cells[0];
       const estimate = Number(cell(cells, /est/i));
       if (!Number.isFinite(estimate) || estimate <= 0) findings.push(`slice ${id}: no line estimate`);
       else if (estimate > 500) findings.push(`slice ${id}: estimated at ${estimate} lines. The ceiling is 500, so split it.`);
       else if (estimate > 400) reasons.push(`slice ${id} is estimated at ${estimate} lines`);
+      total += Number.isFinite(estimate) ? estimate : 0;
       if (!/^(behaviou?r|refactor|mechanical)/i.test(cell(cells, /class/i))) findings.push(`slice ${id}: class must be behaviour, refactor or mechanical, one per slice`);
       for (const ref of cell(cells, /require/i).match(/R\d+/g) ?? []) covered.add(ref);
     }
@@ -429,7 +440,21 @@ const checks = {
       }
     }
     const data = /^##\s+Data changes[^\n]*\n+([^\n#]*)/im.exec(text)?.[1].trim();
-    if (data && !/^none\b/i.test(data)) reasons.push('it changes data or schema');
+    if (data && !/^none\b/i.test(data)) {
+      reasons.push('it changes data or schema');
+      if (!/database|migration|schema|table|column/i.test(sectionOf(text, 'Rollback') ?? '')) {
+        findings.push('the plan changes data, but "## Rollback" does not say what stays in the database after a code revert');
+      }
+    }
+    // Estimates made without a measured reference run low by two to three
+    // times, and that matters most once the work spans several pull requests.
+    if (total > 500 && !/\d/.test(sectionOf(text, 'Calibration') ?? '')) {
+      findings.push(`the slices total ${total} lines, so add "## Calibration": the measured size of one comparable feature in this repo, tests included`);
+    }
+    const strategy = sectionOf(text, 'Test strategy');
+    if (strategy !== null && !/\bCI\b|\blocal|workstation/i.test(strategy)) {
+      findings.push('"## Test strategy" does not say where each level runs: in CI, or only locally');
+    }
     if (/new dependenc/i.test(text) && !/no new dependenc/i.test(text)) reasons.push('it adds a dependency');
     console.log(reasons.length
       ? `Plan approval at tier 2: needed, because ${reasons.join(' and ')}.`

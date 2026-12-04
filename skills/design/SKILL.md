@@ -31,6 +31,18 @@ What exists today and why it is not enough. Link the spec, do not repeat it.
 ## Design
 How it will work: the parts, what talks to what, what is stored and where. A diagram or a table where it is clearer than prose.
 
+## Actors and roles
+| Actor | Existing role or identity, or the new one this change adds | Where it is defined |
+|-------|-------------------------------------------------------------|---------------------|
+One row for every person, service and job the design names.
+
+## Runtime and operations
+For any background or scheduled work: where it runs, as which identity, how it is scheduled, how a duplicate run is avoided and how a failure is noticed. "None." if there is none.
+
+## Assumptions about real data
+- <What the design assumes about the data in production>: verified by <query and result>, or owner: <who checks it, and before which slice>.
+- "None." if it assumes nothing.
+
 ## Alternatives
 ### Do nothing
 What happens if this is not built.
@@ -51,13 +63,26 @@ What this design makes worse or harder, stated plainly.
 
 The alternatives are the point of the document. One of them is always "Do nothing" or "Simplest possible", because the usual design mistake is building more than the problem needs. Give each a real reason for rejection, one that names a cost or a requirement it fails. "Less flexible" is not a reason. If the simplest option turns out to meet every requirement, choose it and say so.
 
+Three parts are there because a design can read well and still not fit the system it lands in:
+
+- **Actors and roles.** If the design says "a reviewer approves it" and the system has only `member` and `admin`, the design does not work yet. Map each actor to a role or identity that exists, with the path where it is defined, or name the new one. A new role or service identity is part of the change and a tier 3 trigger of its own.
+- **Runtime and operations.** "A nightly job" is one line in a design and a second project in a repo that has no scheduler or worker. Say where the work runs. If nothing in the repo can run it today, building that is a slice.
+- **Assumptions about real data.** "Every pilot account already has the reviewer role" is a fact about a database, not about code, and nobody has checked it until someone runs the query. Verify each one or give it an owner.
+
+Build the `## Design` section only on statements that `02-explore.md` backs with evidence. If it leans on one marked `unverified`, check that statement first.
+
 A "Before coding" question is one whose answer would change the design. Take each to the user and write the answer into the doc. The check fails while any remain.
 
 ```
 devflow run 3 --builtin design
 ```
 
-The check confirms the sections, at least two alternatives each with a rejection reason, a do-nothing or simplest option, no open "Before coding" questions and the length. It cannot tell whether the design is right. Send the doc to a fresh `devflow:verifier` with one question: from the document alone, what was rejected and why? If it cannot answer, the doc is not clear enough. Then record:
+The check confirms the sections, at least two alternatives each with a rejection reason, a do-nothing or simplest option, that every data assumption is verified or owned, no open "Before coding" questions and the length. It cannot tell whether the design is right. Two reads by a fresh `devflow:verifier` cover that, and they test different things:
+
+1. **Is it clear?** Give it the document alone and ask: what was rejected and why? If it cannot answer, the doc is not clear enough.
+2. **Is it true?** Give a second fresh verifier the document and the repo, and ask: which existing constraint, guard, trigger, grant, role or caller would stop this from working as written? It writes `evidence/03-design-against-code.md`. In a tier 3 trial on a real codebase, this read found the blocking defects and the first did not, because a clear document can rest on a false statement about the code.
+
+Fix the design for every Blocking finding and run the check and the second read again. Then record:
 
 ```
 devflow record 3 passed --artefact .devflow/<task>/design.md
@@ -83,6 +108,15 @@ Write the new contract first, as a schema (Zod, Pydantic, OpenAPI, SQL), before 
 
 Each one found needs a migration path: a new version beside the old, or expand and contract, where the new shape is added, both are served, callers move, and the old one is removed in a later change. Classify each database change as additive or destructive. The test is that the new schema works with the code deployed today and the new code works with the old schema, since a deploy runs both for a time.
 
+A new trigger, policy or constraint on an existing table, or a function replaced in place, is not additive, even though nothing is dropped. It changes what happens to every existing writer and caller. Classify it as a behaviour change and name who it affects.
+
+Then, for every existing table or contract the change writes to or constrains, list what is already attached to it. Take the list from the database catalogue and a search of the code, not from memory:
+
+| Existing object | Current writers | Triggers | Policies and constraints | Grants, including defaults | How the new path coexists with each |
+|-----------------|-----------------|----------|--------------------------|----------------------------|-------------------------------------|
+
+Read the condition of each guard before assuming the new path passes it. A trigger that refuses a write unless a session setting names the acting user is not satisfied by running as a more privileged role: the role changed, and the setting it checks did not.
+
 Capture a real diff where a tool exists, then write the findings:
 
 ```
@@ -90,7 +124,7 @@ devflow run 4 --label contract-diff -- <the repo's schema or OpenAPI diff comman
 devflow record 4 passed --artefact .devflow/<task>/evidence/04-contract-review.md
 ```
 
-Record `failed` while any breaking change has no migration path. Where no diff tool exists, compare by hand, run a label that prints the two versions, and say in the evidence file that the comparison was manual.
+Record `failed` while any breaking change has no migration path, or any cell in the table above is unanswered. Where no diff tool exists, compare by hand, run a label that prints the two versions, and say in the evidence file that the comparison was manual.
 
 ## Step 5: privacy review
 
