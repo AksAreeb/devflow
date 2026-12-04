@@ -26,7 +26,7 @@ function repo(branch, config = { policy }) {
   git('add', '-A');
   git('commit', '-q', '-m', 'first');
   git('checkout', '-q', '-B', branch);
-  return (command) => {
+  const hook = (command) => {
     const r = spawnSync(process.execPath, [guard], {
       cwd: dir, encoding: 'utf8',
       input: JSON.stringify({ cwd: dir, hook_event_name: 'PreToolUse', tool_name: 'Bash', tool_input: { command } }),
@@ -35,6 +35,9 @@ function repo(branch, config = { policy }) {
     const out = r.stdout.trim();
     return out ? JSON.parse(out).hookSpecificOutput : {};
   };
+  hook.dir = dir;
+  hook.git = git;
+  return hook;
 }
 
 test('a new branch needs an allowed prefix and must not start from the release branch', () => {
@@ -81,4 +84,30 @@ test('a repo with no policy is left alone', () => {
   assert.equal(hook('git switch -c anything').permissionDecision, undefined);
   assert.equal(hook('git push origin main').permissionDecision, undefined);
   assert.equal(hook('git commit -m "wip"').permissionDecision, undefined);
+});
+
+test('a command that starts by moving to another repo is judged by that repo', () => {
+  const strict = repo('feat/search');
+  const loose = repo('feat/search', {});
+  assert.equal(strict(`cd "${loose.dir}" && gh pr create --base main --fill`).permissionDecision, 'ask', 'the other repo has no branch policy');
+  assert.equal(loose(`cd "${strict.dir}" && gh pr create --base main --fill`).permissionDecision, 'deny', 'the other repo has one');
+  assert.equal(loose(`cd "${strict.dir}" && git switch -c search-thing`).permissionDecision, 'deny', 'its branch names apply too');
+});
+
+test('only a leading move into a real folder changes which repo is judged', () => {
+  const strict = repo('feat/search');
+  const loose = repo('feat/search', {});
+  const missing = path.join(os.tmpdir(), 'devflow-no-such-folder');
+  assert.equal(strict(`cd "${missing}"; gh pr create --base main --fill`).permissionDecision, 'deny', 'a failed move leaves the command here');
+  assert.equal(strict(`git status && cd "${loose.dir}" && gh pr create --base main --fill`).permissionDecision, 'deny', 'a later move is not trusted');
+});
+
+test('a pull request that names another repo is not held to this repo\'s branches', () => {
+  const hook = repo('feat/search');
+  assert.equal(hook('gh pr create --repo acme/tools --base main --fill').permissionDecision, 'deny', 'no origin to compare with, so the rule stays');
+  hook.git('remote', 'add', 'origin', 'https://github.com/acme/app.git');
+  assert.equal(hook('gh pr create --repo acme/app --base main --fill').permissionDecision, 'deny', 'this repo, named in full');
+  assert.equal(hook('gh pr create -R Acme/App --base main --fill').permissionDecision, 'deny', 'case does not matter');
+  assert.equal(hook('gh pr create --repo acme/tools --base main --fill').permissionDecision, 'ask', 'another repo, and the person still confirms');
+  assert.equal(hook('gh pr merge --repo acme/tools 12').permissionDecision, 'deny', 'merging stays refused everywhere');
 });
